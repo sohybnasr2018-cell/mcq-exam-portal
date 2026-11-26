@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
-import { Save, ArrowLeft, Plus, Trash2 } from 'lucide-react';
+import { Save, ArrowLeft, FileUp, Download } from 'lucide-react';
 import QuestionBuilder from './QuestionBuilder';
+import TxtExamImporter from './TxtExamImporter';
+import { ModalDialog } from '../ModalDialog';
+import { downloadExamTemplate } from '../../utils/examTxtParser';
 
 export default function ExamEditor() {
   const { id } = useParams();
@@ -14,7 +17,11 @@ export default function ExamEditor() {
   const [duration, setDuration] = useState(60);
   const [showResults, setShowResults] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [showTxtModal, setShowTxtModal] = useState(false);
+
+  const txtModalTitleId = useId();
 
   useEffect(() => {
     if (!isNew) {
@@ -30,22 +37,26 @@ export default function ExamEditor() {
       setDuration(data.duration_minutes);
       setShowResults(data.show_results ?? false);
       setShowAnswers(data.show_answers ?? false);
+      setShowLeaderboard(data.show_leaderboard ?? true);
     }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!duration || duration < 1) {
+      alert('مدة الامتحان يجب أن تكون دقيقة واحدة على الأقل.');
+      return;
+    }
+
     setSaving(true);
-    
-    const examData: any = {
-      title,
-      instructions,
+    const examData = {
+      title: title.trim(),
+      instructions: instructions.trim(),
       duration_minutes: duration,
       show_results: showResults,
-      show_answers: showAnswers
+      show_answers: showAnswers,
+      show_leaderboard: showLeaderboard,
     };
-
-    let examId = id;
 
     if (isNew) {
       const { data, error } = await supabase.from('exams').insert([examData]).select().single();
@@ -62,24 +73,70 @@ export default function ExamEditor() {
         alert('حدث خطأ أثناء تحديث الامتحان: ' + error.message);
       }
     }
-    
+
     setSaving(false);
   };
 
   return (
-    <div className="p-8 max-w-4xl mx-auto">
-      <div className="flex items-center justify-between mb-8">
+    <div className="p-4 sm:p-8 max-w-4xl mx-auto">
+      <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
         <div className="flex items-center space-x-4">
-          <button onClick={() => navigate('/admin')} className="text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-100 p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer">
+          <button
+            type="button"
+            onClick={() => navigate('/admin')}
+            className="text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-100 p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+          >
             <ArrowLeft size={24} />
           </button>
-          <h2 className="text-2xl font-bold text-gray-800 dark:text-slate-100">{isNew ? 'Create New Exam' : 'Edit Exam'}</h2>
+          <h2 className="text-2xl font-bold text-gray-800 dark:text-slate-100">
+            {isNew ? 'Create New Exam' : 'Edit Exam'}
+          </h2>
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-700 space-y-6 transition-colors duration-200">
+      {/* Fast Bulk TXT Upload Banner on New Exam Creation */}
+      {isNew && (
+        <div
+          className="mb-6 bg-gradient-to-l from-indigo-50 to-blue-50 dark:from-indigo-950/50 dark:to-blue-950/40 border border-indigo-200 dark:border-indigo-900/60 rounded-2xl p-5 flex items-center justify-between gap-4 flex-wrap shadow-xs"
+          dir="rtl"
+        >
+          <div>
+            <h3 className="font-bold text-base text-indigo-950 dark:text-indigo-200">
+              ⚡ الخيار الأسرع: رفع الامتحان كاملاً دفعة واحدة كملف TXT
+            </h3>
+            <p className="text-xs text-indigo-800/80 dark:text-indigo-300/80 mt-1">
+              بدلاً من كتابة كل سؤال يدوياً، ارفع ملف TXT مطابق للقالب وسيتم إنشاء الامتحان وجميع الأسئلة والإجابات في خطوة واحدة!
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={downloadExamTemplate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-slate-600 rounded-xl text-xs font-bold hover:bg-indigo-100 dark:hover:bg-slate-700 transition cursor-pointer"
+            >
+              <Download size={14} />
+              <span>تحميل القالب (.txt)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTxtModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+            >
+              <FileUp size={16} />
+              <span>رفع ملف الامتحان (.txt)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSave}
+        className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-700 space-y-6 transition-colors duration-200"
+      >
         <div>
-          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">Exam Title</label>
+          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">
+            Exam Title
+          </label>
           <input
             required
             type="text"
@@ -88,9 +145,11 @@ export default function ExamEditor() {
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
-        
+
         <div>
-          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">Instructions (Optional)</label>
+          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">
+            Instructions (Optional)
+          </label>
           <textarea
             className="w-full px-4 py-2.5 border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700/60 text-gray-800 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition h-24"
             value={instructions}
@@ -99,14 +158,19 @@ export default function ExamEditor() {
         </div>
 
         <div>
-          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">Duration (minutes)</label>
+          <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">
+            Duration (minutes)
+          </label>
           <input
             required
             type="number"
             min="1"
             className="w-full md:w-1/3 px-4 py-2.5 border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700/60 text-gray-800 dark:text-slate-100 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
-            value={duration}
-            onChange={(e) => setDuration(parseInt(e.target.value))}
+            value={duration || ''}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value, 10);
+              setDuration(Number.isNaN(parsed) ? 0 : parsed);
+            }}
           />
         </div>
 
@@ -123,7 +187,7 @@ export default function ExamEditor() {
             </span>
           </label>
           <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 mr-8 ml-8 leading-relaxed">
-            عند التفعيل، سيرى الطالب درجته النهائية والنسبة المئوية فور انتهاء الامتحان. إذا تم التعطيل، ستظهر رسالة تم التسليم فقط.
+            عند التفعيل، سيرى الطالب درجته النهائية والنسبة المئوية فور انتهاء الامتحان.
           </p>
         </div>
 
@@ -140,19 +204,38 @@ export default function ExamEditor() {
             </span>
           </label>
           <p className="text-xs text-purple-700 dark:text-purple-300 mt-1 mr-8 ml-8 leading-relaxed">
-            (خيار منفصل عن النتيجة): عند التفعيل، يظهر زر للطالب بعد تسليم الامتحان يمكنه من فتح ورقة امتحانه كاملة ومراجعة كل سؤال، الإجابة التي اختارها، وتحديد أخطائه مع الإجابات النموذجية.
+            عند التفعيل، يظهر زر للطالب بعد تسليم الامتحان لمراجعة كل سؤال وإجابته النموذجية.
+          </p>
+        </div>
+
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-4">
+          <label className="flex items-center space-x-3 cursor-pointer">
+            <input
+              type="checkbox"
+              className="w-5 h-5 text-amber-600 rounded border-gray-300 dark:border-slate-600 focus:ring-amber-500 cursor-pointer"
+              checked={showLeaderboard}
+              onChange={(e) => setShowLeaderboard(e.target.checked)}
+            />
+            <span className="text-sm font-semibold text-amber-950 dark:text-amber-200">
+              إظهار لوحة أوائل الامتحان للطلاب بعد التسليم (Show Top Performers Leaderboard)
+            </span>
+          </label>
+          <p className="text-xs text-amber-800 dark:text-amber-300/80 mt-1 mr-8 ml-8 leading-relaxed">
+            تعرض ترتيب الطلاب الأوائل حسب أعلى درجة (وعند التساوي بأسبقية توقيت التسليم) بدون كشف أرقام الهواتف أو الأكواد.
           </p>
         </div>
 
         {isNew && (
-          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 rounded-xl p-4 flex items-start gap-3">
-            <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 font-bold text-sm">
+          <div className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 rounded-xl p-4 flex items-start gap-3">
+            <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 font-bold text-sm">
               1
             </div>
             <div>
-              <h4 className="font-bold text-amber-900 dark:text-amber-200 text-sm">الخطوة الأولى: حفظ بيانات الامتحان</h4>
-              <p className="text-amber-800 dark:text-amber-300/80 text-xs mt-1 leading-relaxed">
-                أدخل عنوان الامتحان والمدة واضغط على زر <strong>"حفظ الامتحان وبدء إضافة الأسئلة"</strong> بالأسفل. سيتم إنشاء الامتحان فوراً وفتح قسم إضافة الأسئلة والاختيارات مباشرة في نفس الصفحة.
+              <h4 className="font-bold text-gray-800 dark:text-slate-200 text-sm">
+                أو الإضافة اليدوية خطوة بخطوة:
+              </h4>
+              <p className="text-gray-600 dark:text-slate-400 text-xs mt-1 leading-relaxed">
+                أدخل عنوان الامتحان والمدة واضغط على زر <strong>"حفظ الامتحان وبدء إضافة الأسئلة"</strong> بالأسفل لفتح منشئ الأسئلة.
               </p>
             </div>
           </div>
@@ -178,13 +261,38 @@ export default function ExamEditor() {
 
       {!isNew && (
         <div className="mt-8 bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-700 transition-colors duration-200">
-           <div className="mb-6 pb-3 border-b border-gray-100 dark:border-slate-700">
-             <h3 className="text-xl font-bold text-gray-800 dark:text-slate-100">أسئلة الامتحان (Exam Questions)</h3>
-             <p className="text-xs text-gray-400 dark:text-slate-400 mt-1">أضف الأسئلة وحدد الإجابات الصحيحة للطلاب</p>
-           </div>
-           <QuestionBuilder examId={id!} />
+          <div className="mb-6 pb-3 border-b border-gray-100 dark:border-slate-700">
+            <h3 className="text-xl font-bold text-gray-800 dark:text-slate-100">
+              أسئلة الامتحان (Exam Questions)
+            </h3>
+            <p className="text-xs text-gray-400 dark:text-slate-400 mt-1">
+              أضف الأسئلة يدوياً أو ارفع ملف TXT لإضافتها دفعة واحدة
+            </p>
+          </div>
+          <QuestionBuilder examId={id!} />
         </div>
       )}
+
+      {/* Bulk Create Exam from TXT Modal */}
+      <ModalDialog
+        open={showTxtModal}
+        onClose={() => setShowTxtModal(false)}
+        titleId={txtModalTitleId}
+        dir="rtl"
+        lightDismiss
+        maxWidthClass="max-w-3xl"
+      >
+        <TxtExamImporter
+          mode="create-exam"
+          onImported={(res) => {
+            setShowTxtModal(false);
+            if (res?.examId) {
+              navigate(`/admin/exams/${res.examId}`);
+            }
+          }}
+          onClose={() => setShowTxtModal(false)}
+        />
+      </ModalDialog>
     </div>
   );
 }
