@@ -17,7 +17,7 @@ export default function ExamEditor() {
   const [duration, setDuration] = useState(60);
   const [showResults, setShowResults] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
-  const [showLeaderboard, setShowLeaderboard] = useState(true);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showTxtModal, setShowTxtModal] = useState(false);
 
@@ -35,9 +35,9 @@ export default function ExamEditor() {
       setTitle(data.title);
       setInstructions(data.instructions || '');
       setDuration(data.duration_minutes);
-      setShowResults(data.show_results ?? false);
-      setShowAnswers(data.show_answers ?? false);
-      setShowLeaderboard(data.show_leaderboard ?? true);
+      setShowResults(Boolean(data.show_results));
+      setShowAnswers(Boolean(data.show_answers));
+      setShowLeaderboard(Boolean(data.show_leaderboard));
     }
   };
 

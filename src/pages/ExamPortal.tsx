@@ -459,7 +459,7 @@ export default function ExamPortal() {
       setExam(data);
       const savedAttempt = localStorage.getItem(`attempt_${examId}`);
       if (savedAttempt) {
-        await resumeAttempt(savedAttempt);
+        await resumeAttempt(savedAttempt, Boolean(data.show_answers));
       } else {
         setLoading(false);
       }
@@ -470,7 +470,7 @@ export default function ExamPortal() {
     }
   };
 
-  const resumeAttempt = async (attemptId: string) => {
+  const resumeAttempt = async (attemptId: string, allowReview = false) => {
     try {
       const { data } = await supabase.from('attempts').select('*').eq('id', attemptId).single();
       if (data) {
@@ -483,7 +483,7 @@ export default function ExamPortal() {
         }
         if (data.status === 'in_progress') {
           await loadQuestions(attemptId);
-        } else {
+        } else if (allowReview) {
           await loadReviewData(attemptId);
         }
       } else {
@@ -642,7 +642,7 @@ export default function ExamPortal() {
   }, [examId]);
 
   useEffect(() => {
-    if (attempt && attempt.status !== 'in_progress' && exam?.show_leaderboard !== false) {
+    if (attempt && attempt.status !== 'in_progress' && Boolean(exam?.show_leaderboard)) {
       loadLeaderboard();
     }
   }, [attempt?.id, attempt?.status, exam?.show_leaderboard, loadLeaderboard]);
@@ -759,7 +759,7 @@ export default function ExamPortal() {
         localStorage.removeItem(`bookmarks_${data.attempt.id}`);
         setBookmarks({});
         await loadQuestions(data.attempt.id);
-      } else {
+      } else if (Boolean(exam?.show_answers)) {
         await loadReviewData(data.attempt.id);
       }
     } catch (err: any) {
@@ -1167,13 +1167,15 @@ export default function ExamPortal() {
 
   // ─── Submitted / Expired Screen ────────────────────────────────────────────
   if (attempt.status !== 'in_progress') {
+    const canShowResults = Boolean(exam?.show_results);
+    const canShowAnswers = Boolean(exam?.show_answers);
     const hasScore = attempt.score !== null && attempt.score !== undefined;
     const percentage =
       hasScore && attempt.max_score > 0
         ? Math.round((attempt.score / attempt.max_score) * 100)
         : null;
     const myRankEntry = leaderboard.find((entry) => entry.attempt_id === attempt.id);
-    const showLeaderboardCard = exam?.show_leaderboard !== false && !leaderboardHidden;
+    const showLeaderboardCard = Boolean(exam?.show_leaderboard) && !leaderboardHidden;
 
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-slate-900 flex flex-col items-center justify-center p-4 py-8 transition-colors duration-200" dir="rtl">
@@ -1195,7 +1197,7 @@ export default function ExamPortal() {
             تم استلام وتسجيل جميع إجاباتك بنجاح في النظام.
           </p>
 
-          {hasScore ? (
+          {canShowResults && hasScore ? (
             <div className="bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-slate-700/60 dark:to-slate-800/80 border border-blue-100 dark:border-slate-600 rounded-xl p-6 mb-5 text-center">
               <p className="text-sm font-bold text-blue-700 dark:text-blue-300 mb-1">الدرجة النهائية / Score</p>
               <div className="text-4xl font-extrabold text-blue-900 dark:text-blue-100 my-2">
@@ -1210,7 +1212,7 @@ export default function ExamPortal() {
                     {percentage}%
                   </span>
                 )}
-                {myRankEntry && (
+                {showLeaderboardCard && myRankEntry && (
                   <span className="inline-flex items-center gap-1 px-3 py-1 bg-amber-500 text-white text-sm font-bold rounded-full">
                     <Trophy size={14} />
                     <span>المركز #{myRankEntry.rank} من {totalParticipants}</span>
@@ -1238,20 +1240,22 @@ export default function ExamPortal() {
             </div>
           )}
 
-          {/* Review Exam Answers Button */}
-          <div className="mb-4">
-            <button
-              type="button"
-              onClick={() => {
-                loadReviewData(attempt?.id);
-                setShowReviewModal(true);
-              }}
-              className="w-full min-h-[48px] bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold py-3 px-4 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-sm cursor-pointer"
-            >
-              <BookOpen size={18} />
-              <span>مراجعة ورقة الامتحان وأخطائي (Review Exam)</span>
-            </button>
-          </div>
+          {/* Review Exam Answers Button (Strictly controlled by admin show_answers toggle) */}
+          {canShowAnswers && (
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={() => {
+                  loadReviewData(attempt?.id);
+                  setShowReviewModal(true);
+                }}
+                className="w-full min-h-[48px] bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold py-3 px-4 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-sm cursor-pointer"
+              >
+                <BookOpen size={18} />
+                <span>مراجعة ورقة الامتحان وأخطائي (Review Exam)</span>
+              </button>
+            </div>
+          )}
 
           {/* Top Performers Leaderboard Preview + Modal Trigger */}
           {showLeaderboardCard && (
@@ -1333,7 +1337,7 @@ export default function ExamPortal() {
 
         {/* Full Exam Review Modal (Native <dialog>) */}
         <ModalDialog
-          open={showReviewModal}
+          open={canShowAnswers && showReviewModal}
           onClose={() => setShowReviewModal(false)}
           titleId={reviewDialogTitleId}
           dir="rtl"
@@ -1352,7 +1356,7 @@ export default function ExamPortal() {
                   </h1>
                   <p className="text-xs text-gray-500 dark:text-slate-400">
                     الطالب: {fullName || '-'}{' '}
-                    {attempt.score !== null && `| النتيجة: ${attempt.score} / ${attempt.max_score}`}
+                    {canShowResults && attempt.score !== null && `| النتيجة: ${attempt.score} / ${attempt.max_score}`}
                   </p>
                 </div>
               </div>

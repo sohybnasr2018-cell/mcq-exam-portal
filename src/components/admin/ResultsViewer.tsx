@@ -96,7 +96,7 @@ export default function ResultsViewer() {
     field: 'show_answers' | 'show_results' | 'show_leaderboard'
   ) => {
     if (!currentExam) return;
-    const newStatus = !(currentExam[field] ?? (field === 'show_leaderboard'));
+    const newStatus = !Boolean(currentExam[field]);
     try {
       const { error } = await supabase
         .from('exams')
@@ -410,25 +410,36 @@ export default function ResultsViewer() {
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
+              onClick={() => toggleExamFlag('show_results')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${
+                Boolean(currentExam.show_results)
+                  ? 'bg-blue-600 text-white hover:bg-blue-700'
+                  : 'bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-600'
+              }`}
+            >
+              {Boolean(currentExam.show_results) ? '🔵 النتيجة مفعلة للطلاب' : '⚪ النتيجة مخفية'}
+            </button>
+            <button
+              type="button"
               onClick={() => toggleExamFlag('show_answers')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${
-                currentExam.show_answers
+                Boolean(currentExam.show_answers)
                   ? 'bg-purple-600 text-white hover:bg-purple-700'
                   : 'bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-600'
               }`}
             >
-              {currentExam.show_answers ? '🟢 مراجعة الأسئلة مفعلة' : '⚪ مراجعة الأسئلة مخفية'}
+              {Boolean(currentExam.show_answers) ? '🟣 مراجعة الأسئلة مفعلة' : '⚪ مراجعة الأسئلة مخفية'}
             </button>
             <button
               type="button"
               onClick={() => toggleExamFlag('show_leaderboard')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${
-                currentExam.show_leaderboard !== false
+                Boolean(currentExam.show_leaderboard)
                   ? 'bg-amber-500 text-white hover:bg-amber-600'
                   : 'bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-600'
               }`}
             >
-              {currentExam.show_leaderboard !== false
+              {Boolean(currentExam.show_leaderboard)
                 ? '🏆 لوحة الأوائل مفعلة للطلاب'
                 : '⚪ لوحة الأوائل مخفية'}
             </button>
