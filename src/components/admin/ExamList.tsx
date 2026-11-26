@@ -68,25 +68,20 @@ export default function ExamList() {
     let attemptsData: any[] = [];
 
     if (examIds.length > 0) {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('attempts')
-        .select(
-          `
-          id,
-          exam_id,
-          status,
-          score,
-          max_score,
-          submitted_at,
-          started_at,
-          students (
-            full_name,
-            student_type
-          )
-        `
-        )
+        .select('*, students (*)')
         .in('exam_id', examIds);
-      attemptsData = data || [];
+      if (error) {
+        console.error('Error loading attempts with students:', error);
+        const { data: fallbackData } = await supabase
+          .from('attempts')
+          .select('*')
+          .in('exam_id', examIds);
+        attemptsData = fallbackData || [];
+      } else {
+        attemptsData = data || [];
+      }
     }
 
     const examsWithStats = examData.map((exam) => {

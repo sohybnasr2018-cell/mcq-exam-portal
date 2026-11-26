@@ -71,10 +71,14 @@ export default function ResultsViewer() {
   }, [selectedExam]);
 
   const loadExams = async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('exams')
-      .select('id, title, show_results, show_answers, show_leaderboard')
+      .select('*')
       .order('created_at', { ascending: false });
+    if (error) {
+      console.error('Error loading exams:', error);
+      return;
+    }
     if (data) {
       setExams(data);
       const paramExam = searchParams.get('exam');
@@ -92,7 +96,7 @@ export default function ResultsViewer() {
     field: 'show_answers' | 'show_results' | 'show_leaderboard'
   ) => {
     if (!currentExam) return;
-    const newStatus = !currentExam[field];
+    const newStatus = !(currentExam[field] ?? (field === 'show_leaderboard'));
     try {
       const { error } = await supabase
         .from('exams')
@@ -103,30 +107,33 @@ export default function ResultsViewer() {
         prev.map((e) => (e.id === selectedExam ? { ...e, [field]: newStatus } : e))
       );
     } catch (err: any) {
-      alert('تعذر تحديث الإعداد: ' + err.message);
+      if (field === 'show_leaderboard') {
+        alert('لتفعيل أو إخفاء لوحة الأوائل للطلاب، يرجى تشغيل كود SQL الجديد في Supabase أولاً.\n\n' + err.message);
+      } else {
+        alert('تعذر تحديث الإعداد: ' + err.message);
+      }
     }
   };
 
   const loadResults = async (examId: string) => {
     setLoading(true);
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('attempts')
-      .select(
-        `
-        *,
-        students (
-          full_name,
-          university_code,
-          seat_number,
-          student_type,
-          phone_number
-        )
-      `
-      )
+      .select('*, students (*)')
       .eq('exam_id', examId)
       .order('started_at', { ascending: false });
 
-    if (data) setAttempts(data);
+    if (error) {
+      console.error('Error loading results:', error);
+      const { data: fallbackData } = await supabase
+        .from('attempts')
+        .select('*')
+        .eq('exam_id', examId)
+        .order('started_at', { ascending: false });
+      setAttempts(fallbackData || []);
+    } else if (data) {
+      setAttempts(data);
+    }
     setLoading(false);
   };
 

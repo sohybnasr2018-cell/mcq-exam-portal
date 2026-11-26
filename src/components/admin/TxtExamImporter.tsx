@@ -127,20 +127,28 @@ export default function TxtExamImporter({
 
       // 1. Create exam if in create-exam mode
       if (mode === 'create-exam') {
-        const { data: createdExam, error: examErr } = await supabase
+        const basePayload = {
+          title: examTitle.trim(),
+          instructions: examInstructions.trim(),
+          duration_minutes: examDuration,
+          show_results: showResults,
+          show_answers: showAnswers,
+        };
+        let { data: createdExam, error: examErr } = await supabase
           .from('exams')
-          .insert([
-            {
-              title: examTitle.trim(),
-              instructions: examInstructions.trim(),
-              duration_minutes: examDuration,
-              show_results: showResults,
-              show_answers: showAnswers,
-              show_leaderboard: showLeaderboard,
-            },
-          ])
+          .insert([{ ...basePayload, show_leaderboard: showLeaderboard }])
           .select('id')
           .single();
+
+        if (examErr && examErr.message?.includes('show_leaderboard')) {
+          const retry = await supabase
+            .from('exams')
+            .insert([basePayload])
+            .select('id')
+            .single();
+          createdExam = retry.data;
+          examErr = retry.error;
+        }
 
         if (examErr || !createdExam) {
           throw new Error(examErr?.message || 'فشل إنشاء الامتحان.');

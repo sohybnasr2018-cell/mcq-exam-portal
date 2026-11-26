@@ -57,9 +57,21 @@ export default function ExamEditor() {
       show_answers: showAnswers,
       show_leaderboard: showLeaderboard,
     };
+    const fallbackExamData = {
+      title: examData.title,
+      instructions: examData.instructions,
+      duration_minutes: examData.duration_minutes,
+      show_results: examData.show_results,
+      show_answers: examData.show_answers,
+    };
 
     if (isNew) {
-      const { data, error } = await supabase.from('exams').insert([examData]).select().single();
+      let { data, error } = await supabase.from('exams').insert([examData]).select().single();
+      if (error && error.message?.includes('show_leaderboard')) {
+        const retry = await supabase.from('exams').insert([fallbackExamData]).select().single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) {
         console.error('Insert error:', error);
         alert('حدث خطأ أثناء حفظ الامتحان: ' + error.message);
@@ -67,7 +79,11 @@ export default function ExamEditor() {
         navigate(`/admin/exams/${data.id}`);
       }
     } else {
-      const { error } = await supabase.from('exams').update(examData).eq('id', id);
+      let { error } = await supabase.from('exams').update(examData).eq('id', id);
+      if (error && error.message?.includes('show_leaderboard')) {
+        const retry = await supabase.from('exams').update(fallbackExamData).eq('id', id);
+        error = retry.error;
+      }
       if (error) {
         console.error('Update error:', error);
         alert('حدث خطأ أثناء تحديث الامتحان: ' + error.message);
