@@ -478,7 +478,7 @@ export default function TxtExamImporter({
                   onChange={(e) => setShowLeaderboard(e.target.checked)}
                   className="accent-amber-600"
                 />
-                <span>إظهار لوحة الأوائل</span>
+                <span>إظهار ترتيب الطالب</span>
               </label>
             </div>
           </div>

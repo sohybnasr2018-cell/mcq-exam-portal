@@ -233,11 +233,11 @@ export default function ExamEditor() {
               onChange={(e) => setShowLeaderboard(e.target.checked)}
             />
             <span className="text-sm font-semibold text-amber-950 dark:text-amber-200">
-              إظهار لوحة أوائل الامتحان للطلاب بعد التسليم (Show Top Performers Leaderboard)
+              إظهار ترتيب الطالب الفعلي بين الممتحنين بعد التسليم (Show Student&apos;s Own Rank)
             </span>
           </label>
           <p className="text-xs text-amber-800 dark:text-amber-300/80 mt-1 mr-8 ml-8 leading-relaxed">
-            تعرض ترتيب الطلاب الأوائل حسب أعلى درجة (وعند التساوي بأسبقية توقيت التسليم) بدون كشف أرقام الهواتف أو الأكواد.
+            عند التفعيل، يرى كل طالب ترتيبه الفعلي فقط بين الممتحنين (حسب أعلى درجة ثم الأسبق تسليماً) ويتحدث تلقائياً دون إظهار أسماء أو درجات باقي الطلبة.
           </p>
         </div>
 

@@ -440,8 +440,8 @@ export default function ResultsViewer() {
               }`}
             >
               {Boolean(currentExam.show_leaderboard)
-                ? '🏆 لوحة الأوائل مفعلة للطلاب'
-                : '⚪ لوحة الأوائل مخفية'}
+                ? '🏆 إظهار ترتيب الطالب مفعّل'
+                : '⚪ ترتيب الطالب مخفي'}
             </button>
           </div>
         )}

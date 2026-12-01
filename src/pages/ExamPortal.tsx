@@ -32,17 +32,6 @@ interface FormErrors {
   phone?: string;
 }
 
-interface LeaderboardEntry {
-  rank: number;
-  attempt_id: string;
-  full_name: string;
-  student_type: StudentTrack;
-  score: number;
-  max_score: number;
-  submitted_at: string | null;
-  started_at: string | null;
-}
-
 const CheckCircle = ({ size, className }: { size: number; className?: string }) => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
@@ -70,20 +59,6 @@ function sortQuestionsAndOptions(list: any[]): any[] {
         ? [...q.options].sort((a: any, b: any) => (a.order_num ?? 0) - (b.order_num ?? 0))
         : [],
     }));
-}
-
-function formatArabicClockTime(iso: string | null): string {
-  if (!iso) return '-';
-  try {
-    return new Date(iso).toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    });
-  } catch {
-    return '-';
-  }
 }
 
 export default function ExamPortal() {
@@ -136,17 +111,17 @@ export default function ExamPortal() {
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'mistakes' | 'correct'>('all');
 
-  // Leaderboard state
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [totalParticipants, setTotalParticipants] = useState(0);
-  const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
-  const [leaderboardHidden, setLeaderboardHidden] = useState(false);
-  const [showLeaderboardModal, setShowLeaderboardModal] = useState(false);
+  // Student own live rank state
+  const [studentRank, setStudentRank] = useState<{
+    rank: number;
+    totalParticipants: number;
+  } | null>(null);
+  const [loadingRank, setLoadingRank] = useState(false);
+  const [rankHidden, setRankHidden] = useState(false);
 
   const regHeadingId = useId();
   const submitDialogTitleId = useId();
   const reviewDialogTitleId = useId();
-  const leaderboardDialogTitleId = useId();
 
   // ─── Initial Load & Saved Student Info ─────────────────────────────────────
   useEffect(() => {
@@ -616,36 +591,82 @@ export default function ExamPortal() {
     setLoadingReview(false);
   };
 
-  const loadLeaderboard = useCallback(async () => {
-    if (!examId) return;
-    setLoadingLeaderboard(true);
-    try {
-      const { data, error } = await supabase.rpc('get_exam_leaderboard', {
-        p_exam_id: examId,
-        p_limit: 100,
-      });
-      if (!error && data) {
-        if (data.hidden) {
-          setLeaderboardHidden(true);
-          setLeaderboard([]);
-        } else if (data.success && Array.isArray(data.leaderboard)) {
-          setLeaderboardHidden(false);
-          setLeaderboard(data.leaderboard);
-          setTotalParticipants(data.total_participants ?? data.leaderboard.length);
+  const loadStudentRank = useCallback(
+    async (targetAttemptId?: string) => {
+      const aid = targetAttemptId || attempt?.id;
+      if (!aid || !examId) return;
+      setLoadingRank(true);
+      try {
+        // 1. Primary privacy-strict RPC: returns ONLY this student's own live rank
+        const { data, error } = await supabase.rpc('get_student_rank', {
+          p_attempt_id: aid,
+        });
+
+        if (!error && data) {
+          if (data.hidden) {
+            setRankHidden(true);
+            setStudentRank(null);
+          } else if (data.success && typeof data.rank === 'number') {
+            setRankHidden(false);
+            setStudentRank({
+              rank: data.rank,
+              totalParticipants: data.total_participants ?? data.rank,
+            });
+          }
+          setLoadingRank(false);
+          return;
         }
+
+        // 2. Fallback if get_student_rank hasn't been created in Supabase yet:
+        // extract ONLY this student's own rank and discard everything else
+        const missingFn =
+          error &&
+          (error.code === '42883' ||
+            error.code === 'PGRST202' ||
+            error.message?.includes('get_student_rank'));
+        if (missingFn) {
+          const { data: lbData } = await supabase.rpc('get_exam_leaderboard', {
+            p_exam_id: examId,
+            p_limit: 500,
+          });
+          if (lbData?.hidden) {
+            setRankHidden(true);
+            setStudentRank(null);
+          } else if (lbData?.success && Array.isArray(lbData.leaderboard)) {
+            setRankHidden(false);
+            const myEntry = lbData.leaderboard.find((e: any) => e.attempt_id === aid);
+            if (myEntry) {
+              setStudentRank({
+                rank: myEntry.rank,
+                totalParticipants: lbData.total_participants ?? lbData.leaderboard.length,
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load student rank:', err);
+      } finally {
+        setLoadingRank(false);
       }
-    } catch (err) {
-      console.error('Failed to load leaderboard:', err);
-    } finally {
-      setLoadingLeaderboard(false);
-    }
-  }, [examId]);
+    },
+    [attempt?.id, examId]
+  );
 
   useEffect(() => {
-    if (attempt && attempt.status !== 'in_progress' && Boolean(exam?.show_leaderboard)) {
-      loadLeaderboard();
+    if (!attempt || attempt.status === 'in_progress' || !Boolean(exam?.show_leaderboard)) {
+      return;
     }
-  }, [attempt?.id, attempt?.status, exam?.show_leaderboard, loadLeaderboard]);
+
+    loadStudentRank(attempt.id);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        loadStudentRank(attempt.id);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [attempt?.id, attempt?.status, exam?.show_leaderboard, loadStudentRank]);
 
   const toggleBookmark = (questionId: string) => {
     setBookmarks((prev) => {
@@ -788,7 +809,8 @@ export default function ExamPortal() {
     setQuestions([]);
     setAnswers({});
     setReviewQuestions([]);
-    setLeaderboard([]);
+    setStudentRank(null);
+    setRankHidden(false);
     setStartError('');
   };
 
@@ -1174,8 +1196,7 @@ export default function ExamPortal() {
       hasScore && attempt.max_score > 0
         ? Math.round((attempt.score / attempt.max_score) * 100)
         : null;
-    const myRankEntry = leaderboard.find((entry) => entry.attempt_id === attempt.id);
-    const showLeaderboardCard = Boolean(exam?.show_leaderboard) && !leaderboardHidden;
+    const showRankCard = Boolean(exam?.show_leaderboard) && !rankHidden;
 
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-slate-900 flex flex-col items-center justify-center p-4 py-8 transition-colors duration-200" dir="rtl">
@@ -1212,10 +1233,10 @@ export default function ExamPortal() {
                     {percentage}%
                   </span>
                 )}
-                {showLeaderboardCard && myRankEntry && (
+                {showRankCard && studentRank && (
                   <span className="inline-flex items-center gap-1 px-3 py-1 bg-amber-500 text-white text-sm font-bold rounded-full">
                     <Trophy size={14} />
-                    <span>المركز #{myRankEntry.rank} من {totalParticipants}</span>
+                    <span>المركز #{studentRank.rank} من {studentRank.totalParticipants}</span>
                   </span>
                 )}
               </div>
@@ -1257,65 +1278,62 @@ export default function ExamPortal() {
             </div>
           )}
 
-          {/* Top Performers Leaderboard Preview + Modal Trigger */}
-          {showLeaderboardCard && (
+          {/* Student's Own Live Rank Card (Never shows other students) */}
+          {showRankCard && (
             <div className="mb-5 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-4 text-right">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <Trophy size={18} className="text-amber-600 dark:text-amber-400" />
                   <h3 className="font-bold text-sm text-amber-950 dark:text-amber-200">
-                    أوائل الامتحان (Top Performers)
+                    ترتيبك بين الممتحنين
                   </h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    loadLeaderboard();
-                    setShowLeaderboardModal(true);
-                  }}
-                  className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                  onClick={() => loadStudentRank(attempt.id)}
+                  disabled={loadingRank}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 dark:text-amber-300 hover:underline disabled:opacity-50 cursor-pointer"
                 >
-                  عرض القائمة كاملة ←
+                  <RefreshCw size={13} className={loadingRank ? 'animate-spin' : ''} />
+                  <span>{loadingRank ? 'جاري التحديث...' : 'تحديث الترتيب'}</span>
                 </button>
               </div>
 
-              {loadingLeaderboard ? (
+              {loadingRank && !studentRank ? (
                 <p className="text-xs text-amber-700/80 dark:text-amber-300/80 text-center py-2">
-                  جاري تحديث قائمة الأوائل...
+                  جاري حساب ترتيبك الفعلي...
                 </p>
-              ) : leaderboard.length === 0 ? (
-                <p className="text-xs text-amber-700/80 dark:text-amber-300/80 text-center py-2">
-                  لا توجد نتائج مسجلة بعد.
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {leaderboard.slice(0, 3).map((entry) => {
-                    const isMe = entry.attempt_id === attempt.id;
-                    const medal =
-                      entry.rank === 1 ? '🥇' : entry.rank === 2 ? '🥈' : '🥉';
-                    return (
-                      <div
-                        key={entry.attempt_id}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs border ${
-                          isMe
-                            ? 'bg-amber-100/90 dark:bg-amber-900/50 border-amber-400 dark:border-amber-600 font-bold text-amber-950 dark:text-amber-100'
-                            : 'bg-white/90 dark:bg-slate-800/80 border-amber-100 dark:border-slate-700 text-gray-800 dark:text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-base leading-none">{medal}</span>
-                          <span className="truncate font-semibold">{entry.full_name}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-slate-300 shrink-0">
-                            {entry.student_type === 'hokomy' ? 'حكومي' : 'أهلية'}
-                          </span>
-                        </div>
-                        <span className="font-bold text-blue-700 dark:text-blue-300 shrink-0 font-mono" dir="ltr">
-                          {entry.score} / {entry.max_score}
-                        </span>
-                      </div>
-                    );
-                  })}
+              ) : studentRank ? (
+                <div className="bg-white/90 dark:bg-slate-800/90 border border-amber-200/80 dark:border-slate-700 rounded-xl p-4 text-center">
+                  <div className="flex items-center justify-center gap-2.5 mb-1">
+                    <span className="text-2xl leading-none">
+                      {studentRank.rank === 1
+                        ? '🥇'
+                        : studentRank.rank === 2
+                        ? '🥈'
+                        : studentRank.rank === 3
+                        ? '🥉'
+                        : '🏆'}
+                    </span>
+                    <span className="text-2xl font-extrabold text-amber-700 dark:text-amber-300">
+                      المركز #{studentRank.rank}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-gray-600 dark:text-slate-300">
+                    من إجمالي{' '}
+                    <strong className="text-gray-900 dark:text-slate-100">
+                      {studentRank.totalParticipants}
+                    </strong>{' '}
+                    ممتحن سلموا الامتحان حتى الآن
+                  </p>
+                  <p className="text-[11px] text-gray-400 dark:text-slate-400 mt-2">
+                    يتحدث ترتيبك تلقائياً مع تسليم باقي الطلبة (وفق أعلى درجة ثم الأسبق تسليماً).
+                  </p>
                 </div>
+              ) : (
+                <p className="text-xs text-amber-700/80 dark:text-amber-300/80 text-center py-2">
+                  لم يتم احتساب الترتيب بعد.
+                </p>
               )}
             </div>
           )}
@@ -1571,127 +1589,6 @@ export default function ExamPortal() {
                 className="px-5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 إغلاق المراجعة
-              </button>
-            </div>
-          </div>
-        </ModalDialog>
-
-        {/* Full Leaderboard Modal (Native <dialog>) */}
-        <ModalDialog
-          open={showLeaderboardModal}
-          onClose={() => setShowLeaderboardModal(false)}
-          titleId={leaderboardDialogTitleId}
-          dir="rtl"
-          lightDismiss
-          maxWidthClass="max-w-2xl"
-        >
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-gray-200 dark:border-slate-700 text-right">
-            <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-slate-700 bg-gradient-to-l from-amber-50 to-white dark:from-amber-950/30 dark:to-slate-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
-                  <Trophy size={20} />
-                </div>
-                <div>
-                  <h1 id={leaderboardDialogTitleId} className="font-bold text-base sm:text-lg text-gray-800 dark:text-slate-100">
-                    لوحة أوائل الامتحان: {exam?.title}
-                  </h1>
-                  <p className="text-xs text-gray-500 dark:text-slate-400">
-                    الترتيب حسب أعلى درجة، وعند التساوي بالأسبقية في توقيت التسليم ({totalParticipants} مشارك)
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLeaderboardModal(false)}
-                aria-label="إغلاق لوحة الأوائل"
-                className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700 rounded-xl transition cursor-pointer"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-slate-900/50">
-              {loadingLeaderboard ? (
-                <div className="py-12 text-center text-gray-500 dark:text-slate-400 text-sm flex flex-col items-center gap-2">
-                  <RefreshCw size={22} className="animate-spin text-amber-500" />
-                  <span>جاري تحميل الترتيب...</span>
-                </div>
-              ) : leaderboard.length === 0 ? (
-                <div className="py-12 text-center text-gray-400 dark:text-slate-500 text-sm">
-                  لا توجد نتائج مسجلة حتى الآن.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {leaderboard.map((entry) => {
-                    const isMe = entry.attempt_id === attempt.id;
-                    const rankBadge =
-                      entry.rank === 1
-                        ? '🥇'
-                        : entry.rank === 2
-                        ? '🥈'
-                        : entry.rank === 3
-                        ? '🥉'
-                        : `#${entry.rank}`;
-                    const pct =
-                      entry.max_score > 0
-                        ? Math.round((entry.score / entry.max_score) * 100)
-                        : 0;
-
-                    return (
-                      <div
-                        key={entry.attempt_id}
-                        className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition ${
-                          isMe
-                            ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 dark:border-amber-600 shadow-xs'
-                            : 'bg-white dark:bg-slate-800 border-gray-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-9 h-9 rounded-xl bg-gray-100 dark:bg-slate-700 flex items-center justify-center font-bold text-sm shrink-0">
-                            {rankBadge}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-sm text-gray-900 dark:text-slate-100 truncate">
-                                {entry.full_name}
-                              </span>
-                              {isMe && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-white">
-                                  أنت
-                                </span>
-                              )}
-                              <span className="text-[11px] px-2 py-0.5 rounded-md bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-slate-300">
-                                {entry.student_type === 'hokomy' ? 'حكومي' : 'أهلية'}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-gray-400 dark:text-slate-400 mt-0.5 font-mono" dir="ltr">
-                              Submitted: {formatArabicClockTime(entry.submitted_at)}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="text-left shrink-0">
-                          <div className="font-extrabold text-sm text-blue-700 dark:text-blue-300 font-mono" dir="ltr">
-                            {entry.score} / {entry.max_score}
-                          </div>
-                          <div className="text-[11px] text-gray-500 dark:text-slate-400 font-semibold">
-                            {pct}%
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 border-t border-gray-100 dark:border-slate-700 bg-white dark:bg-slate-800 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowLeaderboardModal(false)}
-                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-bold transition cursor-pointer"
-              >
-                إغلاق
               </button>
             </div>
           </div>
