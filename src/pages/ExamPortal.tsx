@@ -97,6 +97,7 @@ export default function ExamPortal() {
   const flushingRef = useRef(false);
   const submittingRef = useRef(false);
   const effectiveDeadlineMsRef = useRef<number | null>(null);
+  const guestStartingRef = useRef(false);
 
   // Single-question navigation & bookmarks
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -416,6 +417,55 @@ export default function ExamPortal() {
   }, [attempt?.id, attempt?.status, attempt?.deadline_at, exam?.duration_minutes, executeSubmitExam]);
 
   // ─── Load Exam, Attempt, Questions & Leaderboard ──────────────────────────
+  const startDirectGuestExam = async (examData: any, forceNewToken = false) => {
+    if (guestStartingRef.current) return;
+    guestStartingRef.current = true;
+    setLoading(true);
+    setFatalError('');
+
+    try {
+      const tokenKey = `guest_token_${examId}`;
+      let guestToken = forceNewToken ? null : localStorage.getItem(tokenKey);
+      if (!guestToken) {
+        guestToken =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+        localStorage.setItem(tokenKey, guestToken);
+      }
+
+      const { data, error } = await supabase.rpc('start_guest_exam', {
+        p_exam_id: examId,
+        p_guest_token: guestToken,
+      });
+
+      if (error) throw error;
+      if (!data?.success || !data?.attempt) {
+        throw new Error(data?.error || 'تعذر بدء الامتحان مباشرة.');
+      }
+
+      setAttempt(data.attempt);
+      setFullName(data.student_name || 'طالب زائر');
+      localStorage.setItem(`attempt_${examId}`, data.attempt.id);
+
+      if (data.attempt.status === 'in_progress') {
+        localStorage.removeItem(`bookmarks_${data.attempt.id}`);
+        setBookmarks({});
+        await loadQuestions(data.attempt.id);
+      } else if (Boolean(examData?.show_answers || examData?.skip_registration)) {
+        await loadReviewData(data.attempt.id);
+      }
+    } catch (err: any) {
+      console.error('Failed to start direct guest exam:', err);
+      setFatalError(
+        err?.message || 'تعذر الدخول المباشر للامتحان. يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.'
+      );
+    } finally {
+      guestStartingRef.current = false;
+      setLoading(false);
+    }
+  };
+
   const loadExam = async () => {
     setLoading(true);
     setFatalError('');
@@ -433,11 +483,18 @@ export default function ExamPortal() {
       }
       setExam(data);
       const savedAttempt = localStorage.getItem(`attempt_${examId}`);
+      let resumed = false;
       if (savedAttempt) {
-        await resumeAttempt(savedAttempt, Boolean(data.show_answers));
-      } else {
-        setLoading(false);
+        resumed = await resumeAttempt(
+          savedAttempt,
+          Boolean(data.show_answers || data.skip_registration)
+        );
       }
+      if (!resumed && data.skip_registration) {
+        await startDirectGuestExam(data);
+        return;
+      }
+      setLoading(false);
     } catch (err: any) {
       console.error('Failed to load exam', err);
       setFatalError('تعذر تحميل بيانات الامتحان. يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
@@ -445,7 +502,7 @@ export default function ExamPortal() {
     }
   };
 
-  const resumeAttempt = async (attemptId: string, allowReview = false) => {
+  const resumeAttempt = async (attemptId: string, allowReview = false): Promise<boolean> => {
     try {
       const { data } = await supabase.from('attempts').select('*').eq('id', attemptId).single();
       if (data) {
@@ -461,13 +518,15 @@ export default function ExamPortal() {
         } else if (allowReview) {
           await loadReviewData(attemptId);
         }
+        return true;
       } else {
         localStorage.removeItem(`attempt_${examId}`);
+        return false;
       }
     } catch (err) {
       console.error('Failed to resume attempt', err);
+      return false;
     }
-    setLoading(false);
   };
 
   const loadQuestions = async (attemptId: string) => {
@@ -653,7 +712,11 @@ export default function ExamPortal() {
   );
 
   useEffect(() => {
-    if (!attempt || attempt.status === 'in_progress' || !Boolean(exam?.show_leaderboard)) {
+    if (
+      !attempt ||
+      attempt.status === 'in_progress' ||
+      !Boolean(exam?.show_leaderboard || exam?.skip_registration)
+    ) {
       return;
     }
 
@@ -666,7 +729,7 @@ export default function ExamPortal() {
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [attempt?.id, attempt?.status, exam?.show_leaderboard, loadStudentRank]);
+  }, [attempt?.id, attempt?.status, exam?.show_leaderboard, exam?.skip_registration, loadStudentRank]);
 
   const toggleBookmark = (questionId: string) => {
     setBookmarks((prev) => {
@@ -780,7 +843,7 @@ export default function ExamPortal() {
         localStorage.removeItem(`bookmarks_${data.attempt.id}`);
         setBookmarks({});
         await loadQuestions(data.attempt.id);
-      } else if (Boolean(exam?.show_answers)) {
+      } else if (Boolean(exam?.show_answers || exam?.skip_registration)) {
         await loadReviewData(data.attempt.id);
       }
     } catch (err: any) {
@@ -812,6 +875,9 @@ export default function ExamPortal() {
     setStudentRank(null);
     setRankHidden(false);
     setStartError('');
+    if (exam?.skip_registration) {
+      startDirectGuestExam(exam, true);
+    }
   };
 
   const formatTime = (seconds: number) => {
@@ -859,6 +925,18 @@ export default function ExamPortal() {
             <RefreshCw size={16} />
             <span>إعادة المحاولة</span>
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ─── Direct Entry Loading Guard (when skip_registration is enabled) ─────────
+  if (!attempt && exam?.skip_registration) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-slate-900 flex items-center justify-center transition-colors duration-200" dir="rtl">
+        <div className="flex flex-col items-center gap-3 text-gray-500 dark:text-slate-400">
+          <RefreshCw size={28} className="animate-spin text-blue-600" />
+          <span className="text-base font-semibold">جاري الدخول إلى الامتحان مباشرة...</span>
         </div>
       </div>
     );
@@ -1189,14 +1267,15 @@ export default function ExamPortal() {
 
   // ─── Submitted / Expired Screen ────────────────────────────────────────────
   if (attempt.status !== 'in_progress') {
-    const canShowResults = Boolean(exam?.show_results);
-    const canShowAnswers = Boolean(exam?.show_answers);
+    const canShowResults = Boolean(exam?.show_results || exam?.skip_registration);
+    const canShowAnswers = Boolean(exam?.show_answers || exam?.skip_registration);
     const hasScore = attempt.score !== null && attempt.score !== undefined;
     const percentage =
       hasScore && attempt.max_score > 0
         ? Math.round((attempt.score / attempt.max_score) * 100)
         : null;
-    const showRankCard = Boolean(exam?.show_leaderboard) && !rankHidden;
+    const showRankCard =
+      Boolean(exam?.show_leaderboard || exam?.skip_registration) && !rankHidden;
 
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-slate-900 flex flex-col items-center justify-center p-4 py-8 transition-colors duration-200" dir="rtl">
@@ -1340,7 +1419,7 @@ export default function ExamPortal() {
 
           <div className="pt-4 border-t border-gray-100 dark:border-slate-700 flex items-center justify-between text-xs text-gray-400 dark:text-slate-400 flex-wrap gap-2">
             <span>الامتحان: {exam?.title}</span>
-            <span>الطالب: {fullName || '-'}</span>
+            <span>الطالب: {fullName || (exam?.skip_registration ? 'طالب زائر' : '-')}</span>
           </div>
 
           <button
@@ -1349,7 +1428,11 @@ export default function ExamPortal() {
             className="mt-4 inline-flex items-center gap-1.5 text-xs text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
           >
             <LogOut size={13} />
-            <span>دخول بحساب طالب آخر على هذا الجهاز</span>
+            <span>
+              {exam?.skip_registration
+                ? 'بدء محاولة جديدة لطالب آخر على هذا الجهاز'
+                : 'دخول بحساب طالب آخر على هذا الجهاز'}
+            </span>
           </button>
         </div>
 

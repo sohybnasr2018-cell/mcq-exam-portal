@@ -37,6 +37,7 @@ type Exam = {
   title: string;
   duration_minutes: number;
   is_published: boolean;
+  skip_registration?: boolean;
   created_at: string;
   stats?: ExamStats;
 };
@@ -189,6 +190,11 @@ export default function ExamList() {
                     >
                       {exam.is_published ? 'Published' : 'Draft'}
                     </button>
+                    {exam.skip_registration && (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0">
+                        🚀 بدون تسجيل
+                      </span>
+                    )}
                   </div>
                   <p className="text-sm text-gray-400 dark:text-slate-400">
                     {exam.duration_minutes} min &nbsp;·&nbsp; Created{' '}

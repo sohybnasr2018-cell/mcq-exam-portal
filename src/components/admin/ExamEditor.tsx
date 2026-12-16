@@ -18,6 +18,7 @@ export default function ExamEditor() {
   const [showResults, setShowResults] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [skipRegistration, setSkipRegistration] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showTxtModal, setShowTxtModal] = useState(false);
 
@@ -38,6 +39,16 @@ export default function ExamEditor() {
       setShowResults(Boolean(data.show_results));
       setShowAnswers(Boolean(data.show_answers));
       setShowLeaderboard(Boolean(data.show_leaderboard));
+      setSkipRegistration(Boolean(data.skip_registration));
+    }
+  };
+
+  const handleSkipRegistrationChange = (checked: boolean) => {
+    setSkipRegistration(checked);
+    if (checked) {
+      setShowResults(true);
+      setShowAnswers(true);
+      setShowLeaderboard(true);
     }
   };
 
@@ -56,6 +67,7 @@ export default function ExamEditor() {
       show_results: showResults,
       show_answers: showAnswers,
       show_leaderboard: showLeaderboard,
+      skip_registration: skipRegistration,
     };
     const fallbackExamData = {
       title: examData.title,
@@ -65,9 +77,18 @@ export default function ExamEditor() {
       show_answers: examData.show_answers,
     };
 
+    const isMissingColumnError = (err: any) =>
+      Boolean(
+        err?.message?.includes('skip_registration') ||
+          err?.message?.includes('show_leaderboard')
+      );
+
     if (isNew) {
       let { data, error } = await supabase.from('exams').insert([examData]).select().single();
-      if (error && error.message?.includes('show_leaderboard')) {
+      if (error && isMissingColumnError(error)) {
+        if (skipRegistration) {
+          alert('لتفعيل خيار "امتحان بدون تسجيل دخول"، يرجى تشغيل كود SQL الجديد في Supabase أولاً.');
+        }
         const retry = await supabase.from('exams').insert([fallbackExamData]).select().single();
         data = retry.data;
         error = retry.error;
@@ -80,7 +101,10 @@ export default function ExamEditor() {
       }
     } else {
       let { error } = await supabase.from('exams').update(examData).eq('id', id);
-      if (error && error.message?.includes('show_leaderboard')) {
+      if (error && isMissingColumnError(error)) {
+        if (skipRegistration) {
+          alert('لتفعيل خيار "امتحان بدون تسجيل دخول"، يرجى تشغيل كود SQL الجديد في Supabase أولاً.');
+        }
         const retry = await supabase.from('exams').update(fallbackExamData).eq('id', id);
         error = retry.error;
       }
@@ -188,6 +212,23 @@ export default function ExamEditor() {
               setDuration(Number.isNaN(parsed) ? 0 : parsed);
             }}
           />
+        </div>
+
+        <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 rounded-xl p-4">
+          <label className="flex items-center space-x-3 cursor-pointer">
+            <input
+              type="checkbox"
+              className="w-5 h-5 text-emerald-600 rounded border-gray-300 dark:border-slate-600 focus:ring-emerald-500 cursor-pointer"
+              checked={skipRegistration}
+              onChange={(e) => handleSkipRegistrationChange(e.target.checked)}
+            />
+            <span className="text-sm font-semibold text-emerald-950 dark:text-emerald-200">
+              🚀 امتحان مفتوح بدون تسجيل دخول (دخول الطالب على الأسئلة مباشرة)
+            </span>
+          </label>
+          <p className="text-xs text-emerald-800 dark:text-emerald-300/80 mt-1 mr-8 ml-8 leading-relaxed">
+            عند التفعيل، يدخل الطالب إلى الامتحان مباشرة دون إدخال اسم أو كود أو رقم واتساب، وتُفعّل تلقائياً إظهار النتيجة ومراجعة الإجابات والترتيب الفعلي فور التسليم.
+          </p>
         </div>
 
         <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-xl p-4">

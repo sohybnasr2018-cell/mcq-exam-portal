@@ -45,6 +45,7 @@ export default function TxtExamImporter({
   const [showResults, setShowResults] = useState(true);
   const [showAnswers, setShowAnswers] = useState(true);
   const [showLeaderboard, setShowLeaderboard] = useState(true);
+  const [skipRegistration, setSkipRegistration] = useState(false);
 
   // Add-questions mode strategy
   const [replaceExisting, setReplaceExisting] = useState(false);
@@ -136,11 +137,24 @@ export default function TxtExamImporter({
         };
         let { data: createdExam, error: examErr } = await supabase
           .from('exams')
-          .insert([{ ...basePayload, show_leaderboard: showLeaderboard }])
+          .insert([
+            {
+              ...basePayload,
+              show_leaderboard: showLeaderboard,
+              skip_registration: skipRegistration,
+            },
+          ])
           .select('id')
           .single();
 
-        if (examErr && examErr.message?.includes('show_leaderboard')) {
+        if (
+          examErr &&
+          (examErr.message?.includes('show_leaderboard') ||
+            examErr.message?.includes('skip_registration'))
+        ) {
+          if (skipRegistration) {
+            alert('لتفعيل "بدون تسجيل دخول"، يرجى تشغيل كود SQL الجديد في Supabase أولاً.');
+          }
           const retry = await supabase
             .from('exams')
             .insert([basePayload])
@@ -479,6 +493,23 @@ export default function TxtExamImporter({
                   className="accent-amber-600"
                 />
                 <span>إظهار ترتيب الطالب</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-bold text-emerald-700 dark:text-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={skipRegistration}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSkipRegistration(checked);
+                    if (checked) {
+                      setShowResults(true);
+                      setShowAnswers(true);
+                      setShowLeaderboard(true);
+                    }
+                  }}
+                  className="accent-emerald-600"
+                />
+                <span>🚀 بدون تسجيل دخول (دخول مباشر)</span>
               </label>
             </div>
           </div>

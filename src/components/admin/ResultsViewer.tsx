@@ -93,22 +93,28 @@ export default function ResultsViewer() {
   const currentExam = exams.find((e) => e.id === selectedExam);
 
   const toggleExamFlag = async (
-    field: 'show_answers' | 'show_results' | 'show_leaderboard'
+    field: 'show_answers' | 'show_results' | 'show_leaderboard' | 'skip_registration'
   ) => {
     if (!currentExam) return;
     const newStatus = !Boolean(currentExam[field]);
+    const updatePayload: Record<string, boolean> = { [field]: newStatus };
+    if (field === 'skip_registration' && newStatus) {
+      updatePayload.show_results = true;
+      updatePayload.show_answers = true;
+      updatePayload.show_leaderboard = true;
+    }
     try {
       const { error } = await supabase
         .from('exams')
-        .update({ [field]: newStatus })
+        .update(updatePayload)
         .eq('id', selectedExam);
       if (error) throw error;
       setExams((prev) =>
-        prev.map((e) => (e.id === selectedExam ? { ...e, [field]: newStatus } : e))
+        prev.map((e) => (e.id === selectedExam ? { ...e, ...updatePayload } : e))
       );
     } catch (err: any) {
-      if (field === 'show_leaderboard') {
-        alert('لتفعيل أو إخفاء لوحة الأوائل للطلاب، يرجى تشغيل كود SQL الجديد في Supabase أولاً.\n\n' + err.message);
+      if (field === 'show_leaderboard' || field === 'skip_registration') {
+        alert('لتفعيل هذا الإعداد، يرجى تشغيل كود SQL الجديد في Supabase أولاً.\n\n' + err.message);
       } else {
         alert('تعذر تحديث الإعداد: ' + err.message);
       }
@@ -408,6 +414,19 @@ export default function ResultsViewer() {
 
         {selectedExam && currentExam && (
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => toggleExamFlag('skip_registration')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer ${
+                Boolean(currentExam.skip_registration)
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-600'
+              }`}
+            >
+              {Boolean(currentExam.skip_registration)
+                ? '🚀 دخول مباشر (بدون تسجيل)'
+                : '🔒 يتطلب تسجيل دخول'}
+            </button>
             <button
               type="button"
               onClick={() => toggleExamFlag('show_results')}
