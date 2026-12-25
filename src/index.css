@@ -114,3 +114,44 @@ dialog::backdrop {
     color: rgb(148 163 184);
   }
 }
+
+/* Synchronous 0ms Exam Screen Curtain (toggled directly on <html>, immune to React render lag) */
+.exam-curtain-overlay {
+  display: none;
+}
+
+html.exam-curtain-active .exam-protected-surface {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  filter: blur(28px) !important;
+}
+
+html.exam-curtain-active .exam-curtain-overlay {
+  display: flex !important;
+}
+
+/* Prevent text selection, dragging, and mobile long-press callout during active exams */
+.exam-protected-root {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* Block printing and Print-to-PDF while an exam attempt is active */
+@media print {
+  html.exam-active-session #root {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+  }
+
+  html.exam-active-session body::before {
+    content: "الطباعة وحفظ الصفحة غير متاحين أثناء الامتحان.";
+    display: block;
+    padding: 3rem 1.5rem;
+    text-align: center;
+    font-weight: 700;
+    font-size: 1.125rem;
+    color: #0f172a;
+  }
+}

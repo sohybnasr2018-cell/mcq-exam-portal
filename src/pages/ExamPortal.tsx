@@ -18,6 +18,7 @@ import {
   Check,
   LogOut,
   Send,
+  EyeOff,
 } from 'lucide-react';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { ModalDialog } from '../components/ModalDialog';
@@ -98,6 +99,15 @@ export default function ExamPortal() {
   const submittingRef = useRef(false);
   const effectiveDeadlineMsRef = useRef<number | null>(null);
   const guestStartingRef = useRef(false);
+  const showSubmitConfirmRef = useRef(false);
+  const curtainReasonRef = useRef<
+    null | 'blur' | 'hidden' | 'mouseleave' | 'meta' | 'ctrlshift' | 'screenshot' | 'print'
+  >(null);
+  const metaRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastEventLogRef = useRef<{ tab_switch: number; screenshot: number }>({
+    tab_switch: 0,
+    screenshot: 0,
+  });
 
   // Single-question navigation & bookmarks
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -228,13 +238,66 @@ export default function ExamPortal() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [attempt?.id, attempt?.status, flushPendingAnswers]);
 
-  // ─── Silent Violation Tracking (Paused cleanly when submit dialog is open) ─
+  // Keep showSubmitConfirmRef synchronized without tearing down protection listeners
   useEffect(() => {
-    if (!attempt || attempt.status !== 'in_progress') return;
+    showSubmitConfirmRef.current = showSubmitConfirm;
+  }, [showSubmitConfirm]);
+
+  // ─── Synchronous 0ms Pre-Capture Shield & Silent Admin Tracking ───────────
+  const dismissCurtain = useCallback(() => {
+    if (metaRestoreTimerRef.current) {
+      clearTimeout(metaRestoreTimerRef.current);
+      metaRestoreTimerRef.current = null;
+    }
+    curtainReasonRef.current = null;
+    document.documentElement.classList.remove('exam-curtain-active');
+  }, []);
+
+  useEffect(() => {
+    const rootEl = document.documentElement;
+    if (!attempt || attempt.status !== 'in_progress') {
+      rootEl.classList.remove('exam-active-session', 'exam-curtain-active');
+      curtainReasonRef.current = null;
+      return;
+    }
+
+    rootEl.classList.add('exam-active-session');
 
     let hasBlurred = false;
+    let metaPressedAt = 0;
+    let metaComboUsed = false;
+    let ctrlShiftPressedAt = 0;
+    let ctrlShiftComboUsed = false;
+
+    const desktopHoverCapable =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+    const activateCurtain = (
+      reason: 'blur' | 'hidden' | 'mouseleave' | 'meta' | 'ctrlshift' | 'screenshot' | 'print'
+    ) => {
+      if (metaRestoreTimerRef.current) {
+        clearTimeout(metaRestoreTimerRef.current);
+        metaRestoreTimerRef.current = null;
+      }
+      // Keep higher-priority lock reasons (screenshot/print/meta) intact over weaker ones
+      if (
+        (curtainReasonRef.current === 'screenshot' || curtainReasonRef.current === 'print') &&
+        reason !== 'screenshot' &&
+        reason !== 'print'
+      ) {
+        rootEl.classList.add('exam-curtain-active');
+        return;
+      }
+      curtainReasonRef.current = reason;
+      rootEl.classList.add('exam-curtain-active');
+    };
 
     const recordEvent = async (type: 'tab_switch' | 'screenshot') => {
+      const now = Date.now();
+      const minGap = type === 'screenshot' ? 1500 : 1200;
+      if (now - lastEventLogRef.current[type] < minGap) return;
+      lastEventLogRef.current[type] = now;
       try {
         await supabase.rpc('record_violation', { p_attempt_id: attempt.id, p_type: type });
       } catch (_) {
@@ -244,17 +307,44 @@ export default function ExamPortal() {
       }
     };
 
+    const clearClipboardSilently = () => {
+      try {
+        if (document.hasFocus() && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText('').catch(() => {});
+        }
+      } catch (_) {}
+    };
+
     const handleBlur = () => {
-      if (showSubmitConfirm) return;
+      if (showSubmitConfirmRef.current) return;
+      activateCurtain('blur');
       hasBlurred = true;
     };
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        if (!showSubmitConfirmRef.current) {
+          activateCurtain('hidden');
+        }
         hasBlurred = true;
-      } else if (hasBlurred) {
-        hasBlurred = false;
-        recordEvent('tab_switch');
+      } else {
+        if (hasBlurred) {
+          hasBlurred = false;
+          recordEvent('tab_switch');
+        }
+        if (
+          document.hasFocus() &&
+          (curtainReasonRef.current === 'blur' || curtainReasonRef.current === 'hidden')
+        ) {
+          dismissCurtain();
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      if (!showSubmitConfirmRef.current) {
+        activateCurtain('hidden');
+        hasBlurred = true;
       }
     };
 
@@ -263,23 +353,102 @@ export default function ExamPortal() {
         hasBlurred = false;
         recordEvent('tab_switch');
       }
+      if (
+        !document.hidden &&
+        (curtainReasonRef.current === 'blur' || curtainReasonRef.current === 'hidden')
+      ) {
+        dismissCurtain();
+      }
     };
 
+    const handleMouseLeave = (e: MouseEvent) => {
+      if (!desktopHoverCapable || showSubmitConfirmRef.current) return;
+      if (
+        e.relatedTarget === null ||
+        e.clientY <= 1 ||
+        e.clientX <= 1 ||
+        e.clientX >= window.innerWidth - 1 ||
+        e.clientY >= window.innerHeight - 1
+      ) {
+        activateCurtain('mouseleave');
+      }
+    };
+
+    const handleMouseEnter = () => {
+      if (!desktopHoverCapable) return;
+      if (curtainReasonRef.current === 'mouseleave' && document.hasFocus() && !document.hidden) {
+        dismissCurtain();
+      }
+    };
+
+    const isPrintScreenKey = (e: KeyboardEvent) =>
+      e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44;
+
+    const isMetaKey = (e: KeyboardEvent) =>
+      e.key === 'Meta' ||
+      e.key === 'OS' ||
+      e.code === 'MetaLeft' ||
+      e.code === 'MetaRight' ||
+      e.code === 'OSLeft' ||
+      e.code === 'OSRight';
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44) {
+      // 1. Dedicated PrintScreen key (capture phase)
+      if (isPrintScreenKey(e)) {
+        e.preventDefault();
+        activateCurtain('screenshot');
         recordEvent('screenshot');
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText('');
-          }
-        } catch (_) {}
+        clearClipboardSilently();
+        return;
       }
 
-      if (e.ctrlKey || e.metaKey) {
-        const key = e.key.toLowerCase();
-        if (['p', 's', 'u', 'c', 'x', 'a'].includes(key)) {
+      // 2. Meta (Win / Cmd) pressed -> synchronously shield BEFORE Win+Shift+S / Cmd+Shift+3/4/5 finishes
+      if (isMetaKey(e)) {
+        metaPressedAt = Date.now();
+        metaComboUsed = e.shiftKey;
+        activateCurtain('meta');
+        return;
+      }
+
+      // 3. Ctrl+Shift held -> synchronously shield BEFORE Edge/Firefox Ctrl+Shift+S or DevTools shortcut
+      if (e.ctrlKey && e.shiftKey) {
+        if (!ctrlShiftPressedAt) ctrlShiftPressedAt = Date.now();
+        activateCurtain('ctrlshift');
+      }
+
+      const lower = e.key.toLowerCase();
+
+      // 4. Known screenshot combos while Meta or Ctrl+Shift is held
+      if (e.metaKey && e.shiftKey) {
+        metaComboUsed = true;
+        if (['s', '3', '4', '5'].includes(lower)) {
           e.preventDefault();
+          activateCurtain('screenshot');
+          recordEvent('screenshot');
+          clearClipboardSilently();
+          return;
         }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['s', 'i', 'j', 'c', 'k'].includes(lower)) {
+        e.preventDefault();
+        ctrlShiftComboUsed = true;
+        metaComboUsed = true;
+        if (lower === 's') {
+          activateCurtain('screenshot');
+          recordEvent('screenshot');
+          clearClipboardSilently();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && ['p', 's', 'u', 'c', 'x', 'a'].includes(lower)) {
+        e.preventDefault();
+        if (lower === 'p') {
+          activateCurtain('print');
+          recordEvent('screenshot');
+        }
+        return;
       }
 
       if (e.key === 'F12') {
@@ -287,24 +456,99 @@ export default function ExamPortal() {
       }
     };
 
-    const handleContextMenu = (e: MouseEvent) => {
+    const handleKeyUp = (e: KeyboardEvent) => {
+      // Many Windows systems fire PrintScreen on keyup rather than keydown
+      if (isPrintScreenKey(e)) {
+        e.preventDefault();
+        activateCurtain('screenshot');
+        recordEvent('screenshot');
+        clearClipboardSilently();
+        return;
+      }
+
+      // Auto-restore after brief accidental single Win/Meta tap only if focus never left and no combo used
+      if (isMetaKey(e)) {
+        const heldMs = Date.now() - metaPressedAt;
+        if (!metaComboUsed && heldMs < 500 && document.hasFocus() && !document.hidden) {
+          metaRestoreTimerRef.current = setTimeout(() => {
+            if (curtainReasonRef.current === 'meta' && document.hasFocus() && !document.hidden) {
+              dismissCurtain();
+            }
+          }, 550);
+        }
+        metaPressedAt = 0;
+        return;
+      }
+
+      // Auto-restore after brief Ctrl+Shift language toggle (<450ms) when no capture key was hit
+      if (e.key === 'Control' || e.key === 'Shift') {
+        if (
+          ctrlShiftPressedAt &&
+          !ctrlShiftComboUsed &&
+          Date.now() - ctrlShiftPressedAt < 450 &&
+          curtainReasonRef.current === 'ctrlshift' &&
+          document.hasFocus() &&
+          !document.hidden
+        ) {
+          dismissCurtain();
+        }
+        if (!e.ctrlKey && !e.shiftKey) {
+          ctrlShiftPressedAt = 0;
+          ctrlShiftComboUsed = false;
+        }
+      }
+    };
+
+    const handleBeforePrint = () => {
+      activateCurtain('print');
+      recordEvent('screenshot');
+    };
+
+    const handleBlockAction = (e: Event) => {
       e.preventDefault();
     };
 
-    window.addEventListener('blur', handleBlur);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('contextmenu', handleContextMenu);
+    window.addEventListener('blur', handleBlur, true);
+    document.addEventListener('visibilitychange', handleVisibilityChange, true);
+    window.addEventListener('pagehide', handlePageHide, true);
+    window.addEventListener('focus', handleFocus, true);
+    document.documentElement.addEventListener('mouseleave', handleMouseLeave, true);
+    document.documentElement.addEventListener('mouseenter', handleMouseEnter, true);
+    document.documentElement.addEventListener('mousemove', handleMouseEnter, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('keyup', handleKeyUp, true);
+    window.addEventListener('beforeprint', handleBeforePrint, true);
+    window.addEventListener('contextmenu', handleBlockAction, true);
+    window.addEventListener('copy', handleBlockAction, true);
+    window.addEventListener('cut', handleBlockAction, true);
+    window.addEventListener('dragstart', handleBlockAction, true);
 
     return () => {
-      window.removeEventListener('blur', handleBlur);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('contextmenu', handleContextMenu);
+      if (metaRestoreTimerRef.current) {
+        clearTimeout(metaRestoreTimerRef.current);
+        metaRestoreTimerRef.current = null;
+      }
+      rootEl.classList.remove('exam-active-session', 'exam-curtain-active');
+      curtainReasonRef.current = null;
+      window.removeEventListener('blur', handleBlur, true);
+      document.removeEventListener('visibilitychange', handleVisibilityChange, true);
+      window.removeEventListener('pagehide', handlePageHide, true);
+      window.removeEventListener('focus', handleFocus, true);
+      document.documentElement.removeEventListener('mouseleave', handleMouseLeave, true);
+      document.documentElement.removeEventListener('mouseenter', handleMouseEnter, true);
+      document.documentElement.removeEventListener('mousemove', handleMouseEnter, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keyup', handleKeyUp, true);
+      window.removeEventListener('beforeprint', handleBeforePrint, true);
+      window.removeEventListener('contextmenu', handleBlockAction, true);
+      window.removeEventListener('copy', handleBlockAction, true);
+      window.removeEventListener('cut', handleBlockAction, true);
+      window.removeEventListener('dragstart', handleBlockAction, true);
     };
-  }, [attempt?.id, attempt?.status, showSubmitConfirm]);
+  }, [attempt?.id, attempt?.status, dismissCurtain]);
 
   // ─── Submit Exam Function ───────────────────────────────────────────────────
   const executeSubmitExam = useCallback(
@@ -1689,10 +1933,34 @@ export default function ExamPortal() {
 
   return (
     <div
-      className="min-h-screen bg-gray-50 dark:bg-slate-900 text-gray-900 dark:text-slate-100 flex flex-col select-none transition-colors duration-200"
+      className="exam-protected-root min-h-screen bg-gray-50 dark:bg-slate-900 text-gray-900 dark:text-slate-100 flex flex-col select-none transition-colors duration-200"
       dir="ltr"
       onContextMenu={(e) => e.preventDefault()}
     >
+      {/* Calm Synchronous 0ms Pre-Capture Curtain (toggled directly via html.exam-curtain-active, no scary alerts) */}
+      <div
+        className="exam-curtain-overlay fixed inset-0 z-50 bg-slate-950 text-white flex-col items-center justify-center p-6 text-center select-none"
+        dir="rtl"
+      >
+        <div className="w-16 h-16 rounded-2xl bg-slate-800/90 border border-slate-700 text-slate-300 flex items-center justify-center mb-4">
+          <EyeOff size={32} />
+        </div>
+        <h2 className="text-xl font-bold text-slate-100 mb-2">
+          تم إخفاء الأسئلة مؤقتاً
+        </h2>
+        <p className="text-sm text-slate-400 max-w-sm leading-relaxed mb-6">
+          أبقِ التركيز والمؤشر داخل نافذة الامتحان لإظهار الأسئلة ومتابعة الحل.
+        </p>
+        <button
+          type="button"
+          onClick={dismissCurtain}
+          className="px-6 py-2.5 min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-sm transition shadow-md cursor-pointer"
+        >
+          متابعة الامتحان
+        </button>
+      </div>
+
+      <div className="exam-protected-surface flex-1 flex flex-col">
       {/* Header */}
       <header className="bg-white dark:bg-slate-800 shadow-sm sticky top-0 z-20 border-b border-gray-100 dark:border-slate-700 transition-colors duration-200">
         <div className="w-full px-4 md:px-8 py-3 flex justify-between items-center gap-3 flex-wrap">
@@ -1740,6 +2008,7 @@ export default function ExamPortal() {
             <button
               type="button"
               onClick={() => {
+                showSubmitConfirmRef.current = true;
                 setSubmitError('');
                 setShowSubmitConfirm(true);
               }}
@@ -1971,6 +2240,7 @@ export default function ExamPortal() {
           </button>
         </div>
       </main>
+      </div>
 
       {/* Safe In-Page Submit Confirmation Dialog */}
       <ModalDialog
