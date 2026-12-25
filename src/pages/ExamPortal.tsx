@@ -315,8 +315,9 @@ export default function ExamPortal() {
       } catch (_) {}
     };
 
-    const handleBlur = () => {
-      if (showSubmitConfirmRef.current) return;
+    const handleBlur = (e: FocusEvent) => {
+      // Only trigger when the browser window itself loses focus, never internal radio/button focus moves
+      if (e.target !== window || showSubmitConfirmRef.current) return;
       activateCurtain('blur');
       hasBlurred = true;
     };
@@ -348,7 +349,8 @@ export default function ExamPortal() {
       }
     };
 
-    const handleFocus = () => {
+    const handleFocus = (e: FocusEvent) => {
+      if (e.target !== window) return;
       if (hasBlurred) {
         hasBlurred = false;
         recordEvent('tab_switch');
@@ -363,8 +365,9 @@ export default function ExamPortal() {
 
     const handleMouseLeave = (e: MouseEvent) => {
       if (!desktopHoverCapable || showSubmitConfirmRef.current) return;
+      // Ignore child element mouseleave; only trigger when cursor actually leaves the document viewport
+      if (e.target !== document.documentElement || e.relatedTarget !== null) return;
       if (
-        e.relatedTarget === null ||
         e.clientY <= 1 ||
         e.clientX <= 1 ||
         e.clientX >= window.innerWidth - 1 ||
@@ -508,19 +511,18 @@ export default function ExamPortal() {
       e.preventDefault();
     };
 
-    window.addEventListener('blur', handleBlur, true);
-    document.addEventListener('visibilitychange', handleVisibilityChange, true);
-    window.addEventListener('pagehide', handlePageHide, true);
-    window.addEventListener('focus', handleFocus, true);
-    document.documentElement.addEventListener('mouseleave', handleMouseLeave, true);
-    document.documentElement.addEventListener('mouseenter', handleMouseEnter, true);
+    window.addEventListener('blur', handleBlur, false);
+    document.addEventListener('visibilitychange', handleVisibilityChange, false);
+    window.addEventListener('pagehide', handlePageHide, false);
+    window.addEventListener('focus', handleFocus, false);
+    document.documentElement.addEventListener('mouseleave', handleMouseLeave, false);
+    document.documentElement.addEventListener('mouseenter', handleMouseEnter, false);
     document.documentElement.addEventListener('mousemove', handleMouseEnter, {
-      capture: true,
       passive: true,
     });
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
-    window.addEventListener('beforeprint', handleBeforePrint, true);
+    window.addEventListener('beforeprint', handleBeforePrint, false);
     window.addEventListener('contextmenu', handleBlockAction, true);
     window.addEventListener('copy', handleBlockAction, true);
     window.addEventListener('cut', handleBlockAction, true);
@@ -533,16 +535,16 @@ export default function ExamPortal() {
       }
       rootEl.classList.remove('exam-active-session', 'exam-curtain-active');
       curtainReasonRef.current = null;
-      window.removeEventListener('blur', handleBlur, true);
-      document.removeEventListener('visibilitychange', handleVisibilityChange, true);
-      window.removeEventListener('pagehide', handlePageHide, true);
-      window.removeEventListener('focus', handleFocus, true);
-      document.documentElement.removeEventListener('mouseleave', handleMouseLeave, true);
-      document.documentElement.removeEventListener('mouseenter', handleMouseEnter, true);
-      document.documentElement.removeEventListener('mousemove', handleMouseEnter, true);
+      window.removeEventListener('blur', handleBlur, false);
+      document.removeEventListener('visibilitychange', handleVisibilityChange, false);
+      window.removeEventListener('pagehide', handlePageHide, false);
+      window.removeEventListener('focus', handleFocus, false);
+      document.documentElement.removeEventListener('mouseleave', handleMouseLeave, false);
+      document.documentElement.removeEventListener('mouseenter', handleMouseEnter, false);
+      document.documentElement.removeEventListener('mousemove', handleMouseEnter);
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
-      window.removeEventListener('beforeprint', handleBeforePrint, true);
+      window.removeEventListener('beforeprint', handleBeforePrint, false);
       window.removeEventListener('contextmenu', handleBlockAction, true);
       window.removeEventListener('copy', handleBlockAction, true);
       window.removeEventListener('cut', handleBlockAction, true);
@@ -2179,7 +2181,7 @@ export default function ExamPortal() {
                 return (
                   <label
                     key={opt.id}
-                    className={`flex items-center gap-3 p-4 min-h-[52px] border-2 rounded-xl cursor-pointer transition-all ${
+                    className={`relative flex items-center gap-3 p-4 min-h-[52px] border-2 rounded-xl cursor-pointer transition-all ${
                       isSelected
                         ? 'border-blue-500 dark:border-blue-400 bg-blue-50 dark:bg-blue-950/40 shadow-sm'
                         : 'border-gray-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-500 hover:bg-gray-50 dark:hover:bg-slate-700/40 bg-white dark:bg-slate-800'
