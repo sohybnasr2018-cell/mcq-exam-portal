@@ -98,6 +98,9 @@ export default function ExamPortal() {
   const flushingRef = useRef(false);
   const submittingRef = useRef(false);
   const effectiveDeadlineMsRef = useRef<number | null>(null);
+  const serverClockOffsetRef = useRef<number | null>(null);
+  const serverTimeRpcUnavailableRef = useRef(false);
+  const executeSubmitExamRef = useRef<(type: 'manual' | 'auto') => Promise<void>>(async () => {});
   const guestStartingRef = useRef(false);
   const showSubmitConfirmRef = useRef(false);
   const curtainReasonRef = useRef<
@@ -607,60 +610,232 @@ export default function ExamPortal() {
     [attempt, flushPendingAnswers]
   );
 
-  // ─── Drift-Free Countdown Timer with Device Clock Protection ───────────────
+  executeSubmitExamRef.current = executeSubmitExam;
+
+  // Measure clock offset between student device and server UTC so wrong device time/timezone never breaks exam timer
+  const syncServerClockOffset = useCallback(async (): Promise<number | null> => {
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${window.location.origin}/?_clock=${t0}`, {
+        method: 'HEAD',
+        cache: 'no-store',
+      });
+      const t1 = Date.now();
+      const dateHeader = res.headers.get('date');
+      if (dateHeader) {
+        const parsedServerMs = Date.parse(dateHeader);
+        if (!Number.isNaN(parsedServerMs)) {
+          const clientMidMs = Math.round((t0 + t1) / 2);
+          // HTTP Date header has 1-second resolution; add 500ms midpoint compensation
+          const rawOffset = parsedServerMs + 500 - clientMidMs;
+          const normalized = Math.abs(rawOffset) < 3000 ? 0 : rawOffset;
+          serverClockOffsetRef.current = normalized;
+          return normalized;
+        }
+      }
+    } catch {
+      // Fall back to Supabase RPC check below if same-origin HEAD check failed
+    }
+
+    if (!serverTimeRpcUnavailableRef.current) {
+      try {
+        const t0 = Date.now();
+        const { data, error } = await supabase.rpc('get_server_time');
+        const t1 = Date.now();
+        if (error) {
+          if (
+            error.code === 'PGRST202' ||
+            error.code === '42883' ||
+            String(error.message || '').includes('get_server_time')
+          ) {
+            serverTimeRpcUnavailableRef.current = true;
+          }
+        } else if (typeof data === 'string') {
+          const parsedServerMs = Date.parse(data);
+          if (!Number.isNaN(parsedServerMs)) {
+            const clientMidMs = Math.round((t0 + t1) / 2);
+            const rawOffset = parsedServerMs - clientMidMs;
+            const normalized = Math.abs(rawOffset) < 3000 ? 0 : rawOffset;
+            serverClockOffsetRef.current = normalized;
+            return normalized;
+          }
+        }
+      } catch {
+        // Ignore network errors while offline
+      }
+    }
+
+    return serverClockOffsetRef.current;
+  }, []);
+
+  // ─── Drift-Free Countdown Timer Synchronized with Server UTC ─────────────────
   useEffect(() => {
     if (!attempt || attempt.status !== 'in_progress' || !attempt.deadline_at) {
       effectiveDeadlineMsRef.current = null;
       return;
     }
 
-    const now = Date.now();
     const rawDeadline = new Date(attempt.deadline_at).getTime();
-    const started = attempt.started_at ? new Date(attempt.started_at).getTime() : now;
-    const elapsedSeconds = Math.max(0, Math.floor((now - started) / 1000));
-    const totalDurationSeconds = (exam?.duration_minutes || 60) * 60;
-
-    let initialDiff = Math.floor((rawDeadline - now) / 1000);
-
-    // Protect against student device clock being ahead or behind server clock
-    if (initialDiff <= 0 && elapsedSeconds < totalDurationSeconds) {
-      initialDiff = Math.max(10, totalDurationSeconds - elapsedSeconds);
-    } else if (initialDiff > totalDurationSeconds + 60) {
-      initialDiff = Math.max(10, totalDurationSeconds - elapsedSeconds);
-    }
-
-    if (initialDiff <= 0) {
-      setTimeLeft(0);
-      executeSubmitExam('auto');
+    if (Number.isNaN(rawDeadline)) {
+      effectiveDeadlineMsRef.current = null;
       return;
     }
 
-    effectiveDeadlineMsRef.current = now + initialDiff * 1000;
-    setTimeLeft(initialDiff);
+    const totalDurationSeconds = (exam?.duration_minutes || 60) * 60;
+    let cancelled = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    let resyncInFlight = false;
+    let activeOffsetMs = serverClockOffsetRef.current ?? 0;
+    let hasTrustedClock = serverClockOffsetRef.current !== null;
+    let prevWallMs = Date.now();
 
-    const syncClock = () => {
-      if (effectiveDeadlineMsRef.current === null) return;
-      const remaining = Math.max(
-        0,
-        Math.ceil((effectiveDeadlineMsRef.current - Date.now()) / 1000)
-      );
-      setTimeLeft(remaining);
-      if (remaining <= 0) {
-        executeSubmitExam('auto');
+    const getRemainingSeconds = () => {
+      const serverNowMs = Date.now() + activeOffsetMs;
+      return Math.max(0, Math.ceil((rawDeadline - serverNowMs) / 1000));
+    };
+
+    const refreshClockOffset = async () => {
+      if (cancelled || resyncInFlight) return null;
+      resyncInFlight = true;
+      try {
+        const freshOffset = await syncServerClockOffset();
+        if (!cancelled && freshOffset !== null) {
+          activeOffsetMs = freshOffset;
+          hasTrustedClock = true;
+          effectiveDeadlineMsRef.current = rawDeadline - activeOffsetMs;
+        }
+        return freshOffset;
+      } finally {
+        resyncInFlight = false;
       }
     };
 
-    const interval = setInterval(syncClock, 1000);
+    const syncClock = () => {
+      if (cancelled) return;
+      const wallNow = Date.now();
+      const wallDelta = wallNow - prevWallMs;
+      prevWallMs = wallNow;
+
+      // Re-sync server clock if system time jumped backward/forward or resumed after sleep
+      if (wallDelta < -2000 || wallDelta > 10000) {
+        void refreshClockOffset().then(() => {
+          if (cancelled) return;
+          const corrected = getRemainingSeconds();
+          setTimeLeft(corrected);
+          if (corrected <= 0 && hasTrustedClock) {
+            if (interval) {
+              clearInterval(interval);
+              interval = null;
+            }
+            executeSubmitExamRef.current('auto');
+          }
+        });
+      }
+
+      const remaining = getRemainingSeconds();
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        if (!hasTrustedClock) {
+          void refreshClockOffset().then((fresh) => {
+            if (cancelled) return;
+            if (fresh !== null) {
+              const corrected = getRemainingSeconds();
+              setTimeLeft(corrected);
+              if (corrected > 0) return;
+            }
+            if (interval) {
+              clearInterval(interval);
+              interval = null;
+            }
+            executeSubmitExamRef.current('auto');
+          });
+          return;
+        }
+        if (interval) {
+          clearInterval(interval);
+          interval = null;
+        }
+        executeSubmitExamRef.current('auto');
+      }
+    };
+
+    const startCountdown = () => {
+      if (cancelled) return;
+      prevWallMs = Date.now();
+      const remaining = getRemainingSeconds();
+      effectiveDeadlineMsRef.current = rawDeadline - activeOffsetMs;
+
+      if (remaining <= 0) {
+        setTimeLeft(0);
+        executeSubmitExamRef.current('auto');
+        return;
+      }
+
+      setTimeLeft(remaining);
+      if (interval) clearInterval(interval);
+      interval = setInterval(syncClock, 1000);
+    };
+
+    // Always synchronize against server UTC before allowing an auto-timeout on load/start
+    if (!hasTrustedClock) {
+      const prelim = Math.ceil((rawDeadline - Date.now()) / 1000);
+      if (prelim > 0 && prelim <= totalDurationSeconds + 60) {
+        setTimeLeft(prelim);
+      }
+      void refreshClockOffset().then((fresh) => {
+        if (cancelled) return;
+        if (fresh === null) {
+          // Offline / unreachable server clock: clamp impossible local clock values safely instead of expiring prematurely
+          const started = attempt.started_at ? new Date(attempt.started_at).getTime() : NaN;
+          if (!Number.isNaN(started) && prelim <= 0 && started > Date.now()) {
+            activeOffsetMs = started - Date.now();
+          } else if (prelim > totalDurationSeconds + 60) {
+            activeOffsetMs = rawDeadline - (Date.now() + totalDurationSeconds * 1000);
+          }
+        }
+        startCountdown();
+      });
+    } else {
+      startCountdown();
+      // Silently verify server offset in background without blocking existing countdown
+      void refreshClockOffset().then((fresh) => {
+        if (cancelled || fresh === null) return;
+        const corrected = getRemainingSeconds();
+        setTimeLeft(corrected);
+        if (corrected <= 0) {
+          if (interval) {
+            clearInterval(interval);
+            interval = null;
+          }
+          executeSubmitExamRef.current('auto');
+        }
+      });
+    }
+
     const onVisibility = () => {
-      if (!document.hidden) syncClock();
+      if (!document.hidden && !cancelled) {
+        void refreshClockOffset().then(() => {
+          if (cancelled) return;
+          const remaining = getRemainingSeconds();
+          setTimeLeft(remaining);
+          if (remaining <= 0 && hasTrustedClock) {
+            if (interval) {
+              clearInterval(interval);
+              interval = null;
+            }
+            executeSubmitExamRef.current('auto');
+          }
+        });
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      clearInterval(interval);
+      cancelled = true;
+      if (interval) clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [attempt?.id, attempt?.status, attempt?.deadline_at, exam?.duration_minutes, executeSubmitExam]);
+  }, [attempt?.id, attempt?.status, attempt?.deadline_at, exam?.duration_minutes, syncServerClockOffset]);
 
   // ─── Load Exam, Attempt, Questions & Leaderboard ──────────────────────────
   const startDirectGuestExam = async (examData: any, forceNewToken = false) => {
